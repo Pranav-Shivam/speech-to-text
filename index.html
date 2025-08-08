@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice to Text → Ollama Cleaner</title>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.2/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+  <div class="container mt-4">
+    <div class="row justify-content-center">
+      <div class="col-lg-8">
+        <!-- Header -->
+        <div class="text-center mb-4">
+          <h2 class="text-primary mb-2">
+            <i class="fas fa-microphone me-2"></i>
+            Voice to Text → Ollama Cleaner
+          </h2>
+          <p class="text-muted">Capture speech and clean it with Ollama AI</p>
+        </div>
+
+        <!-- Controls -->
+        <div class="card shadow-sm mb-4">
+          <div class="card-body text-center">
+            <button id="micBtn" class="btn btn-primary btn-lg me-3">
+              <i class="fas fa-microphone me-2"></i>Start Recording
+            </button>
+            <button id="sendBtn" class="btn btn-success btn-lg">
+              <i class="fas fa-paper-plane me-2"></i>Clean Text
+            </button>
+            <div class="row mt-3">
+              <div class="col-md-4 mb-2">
+                <select id="modelSelect" class="form-select">
+                  <option value="phi3:instruct">phi3:instruct</option>
+                  <option value="tinyllama:chat">tinyllama:chat</option>
+                  <option value="qwen2.5:3b-instruct">qwen2.5:3b-instruct</option>
+                  <option value="phi3:3.8b">phi3:3.8b</option>
+
+                </select>
+              </div>
+              <div class="col-md-4 mb-2">
+                <input id="temperature" type="number" class="form-control" min="0" max="2" step="0.01" value="0" placeholder="Temperature">
+              </div>
+              <div class="col-md-4 mb-2">
+                <input id="maxTokens" type="number" class="form-control" min="1" max="4096" value="512" placeholder="Max Tokens">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- User Prompt Section -->
+        <div class="card shadow-sm mb-4">
+          <div class="card-header bg-secondary text-white">
+            <h5 class="mb-0">
+              <i class="fas fa-pencil-alt me-2"></i>Custom Prompt (Optional)
+            </h5>
+          </div>
+          <div class="card-body">
+            <textarea 
+              id="userPrompt" 
+              class="form-control" 
+              rows="3" 
+              placeholder="Enter your custom prompt here, or leave blank to use the default technical editor prompt..."
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Raw Text Section -->
+        <div class="card shadow-sm mb-4">
+          <div class="card-header bg-info text-white">
+            <h5 class="mb-0">
+              <i class="fas fa-microphone-alt me-2"></i>Raw Speech Text
+            </h5>
+          </div>
+          <div class="card-body">
+            <textarea 
+              id="rawText" 
+              class="form-control" 
+              rows="4" 
+              placeholder="Your speech will appear here..."
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Cleaned Text Section -->
+        <div class="card shadow-sm">
+          <div class="card-header bg-success text-white">
+            <h5 class="mb-0">
+              <i class="fas fa-check-circle me-2"></i>Cleaned Text
+            </h5>
+          </div>
+          <div class="card-body">
+            <textarea 
+              id="cleanedText" 
+              class="form-control" 
+              rows="4" 
+              placeholder="Cleaned text will appear here..."
+              readonly
+            ></textarea>
+          </div>
+        </div>
+
+        <!-- Status Alert (hidden by default) -->
+        <div id="statusAlert" class="alert alert-info mt-3 d-none" role="alert">
+          <i class="fas fa-info-circle me-2"></i>
+          <span id="statusMessage"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.2/js/bootstrap.bundle.min.js"></script>
+  <script>
+    const BACKEND_URL = 'http://127.0.0.1:7005';
+    const micBtn = document.getElementById('micBtn');
+    const sendBtn = document.getElementById('sendBtn');
+    const rawText = document.getElementById('rawText');
+    const cleanedText = document.getElementById('cleanedText');
+    const statusAlert = document.getElementById('statusAlert');
+    const statusMessage = document.getElementById('statusMessage');
+    const modelSelect = document.getElementById('modelSelect');
+    const temperatureInput = document.getElementById('temperature');
+    const maxTokensInput = document.getElementById('maxTokens');
+    const userPrompt = document.getElementById('userPrompt');
+    
+    let recognition;
+    let isRecording = false;
+    let accumulatedFinalTranscript = ''; // Track finalized speech
+    let currentInterim = '';             // Track current partial speech
+
+    // Show status message
+    function showStatus(message, type = 'info') {
+      statusMessage.textContent = message;
+      statusAlert.className = `alert alert-${type} mt-3`;
+      statusAlert.classList.remove('d-none');
+      
+      // Auto-hide after 3 seconds for success messages
+      if (type === 'success') {
+        setTimeout(() => {
+          statusAlert.classList.add('d-none');
+        }, 3000);
+      }
+    }
+
+    // Hide status message
+    function hideStatus() {
+      statusAlert.classList.add('d-none');
+    }
+
+    // Initialize speech recognition
+    if ('webkitSpeechRecognition' in window) {
+      recognition = new webkitSpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+
+      recognition.onstart = () => {
+        isRecording = true;
+        micBtn.innerHTML = '<i class="fas fa-stop me-2"></i>Stop Recording';
+        micBtn.classList.remove('btn-primary');
+        micBtn.classList.add('btn-danger');
+        showStatus('Recording... Speak now!', 'info');
+        accumulatedFinalTranscript = ''; // Reset on new recording
+        currentInterim = '';
+      };
+
+      recognition.onresult = (event) => {
+        // Clear previous interim results
+        currentInterim = '';
+        
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            // Add to final transcript
+            accumulatedFinalTranscript += ' ' + transcript.trim();
+          } else {
+            // Keep interim result
+            currentInterim = transcript;
+          }
+        }
+        
+        // Update UI with both final and interim results
+        rawText.value = (accumulatedFinalTranscript + ' ' + currentInterim).trim();
+        // Auto-scroll to bottom
+        rawText.scrollTop = rawText.scrollHeight;
+      };
+
+      recognition.onerror = (e) => {
+        console.error('Speech recognition error:', e);
+        showStatus('Error with speech recognition. Please try again.', 'danger');
+        resetMicButton();
+      };
+
+      recognition.onend = () => {
+        // Clear any remaining interim text
+        currentInterim = '';
+        rawText.value = accumulatedFinalTranscript.trim();
+        resetMicButton();
+        
+        if (rawText.value) {
+          showStatus('Speech captured successfully!', 'success');
+        } else {
+          showStatus('No speech detected. Please try again.', 'warning');
+        }
+      };
+    } else {
+      showStatus('Speech recognition not supported. Please use Chrome or Edge browser.', 'warning');
+      micBtn.disabled = true;
+    }
+
+    function resetMicButton() {
+      isRecording = false;
+      micBtn.innerHTML = '<i class="fas fa-microphone me-2"></i>Start Recording';
+      micBtn.classList.remove('btn-danger');
+      micBtn.classList.add('btn-primary');
+    }
+
+    // Mic button click handler
+    micBtn.onclick = () => {
+      if (!recognition) return;
+      
+      if (isRecording) {
+        recognition.stop();
+      } else {
+        hideStatus();
+        recognition.start();
+      }
+    };
+
+
+    async function loadModels() {
+      // Hardcoded models only
+      const hardcodedModels = [
+        'tinyllama:chat',
+        'qwen2.5:3b-instruct', 
+        'llama3:8b-instruct-q4_K_M'
+      ];
+      
+      // Use only hardcoded models
+      modelSelect.innerHTML = '';
+      hardcodedModels.forEach(model => {
+        const opt = document.createElement('option');
+        opt.value = model;
+        opt.textContent = model;
+        modelSelect.appendChild(opt);
+      });
+      
+      showStatus(`Loaded ${hardcodedModels.length} model(s)`, 'success');
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      checkHealth();
+      loadModels();
+    });
+
+    // Send button click handler
+    sendBtn.onclick = async () => {
+      const text = rawText.value.trim();
+      const model = modelSelect.value;
+      const temperature = parseFloat(temperatureInput.value);
+      const max_tokens = parseInt(maxTokensInput.value);
+      const prompt = userPrompt.value.trim();
+      
+      if (!text) {
+        showStatus('Please enter or record some text first!', 'warning');
+        return;
+      }
+      if (!model) {
+        showStatus('Please select a model!', 'warning');
+        return;
+      }
+      if (isNaN(temperature) || temperature < 0 || temperature > 2) {
+        showStatus('Temperature must be between 0 and 2.', 'warning');
+        return;
+      }
+      if (isNaN(max_tokens) || max_tokens < 1 || max_tokens > 4096) {
+        showStatus('Max tokens must be between 1 and 4096.', 'warning');
+        return;
+      }
+
+      // Show loading state
+      const originalText = sendBtn.innerHTML;
+      sendBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Processing...';
+      sendBtn.disabled = true;
+      cleanedText.value = '';
+      showStatus('Sending to Ollama for cleaning...', 'info');
+
+      try {
+        const response = await fetch(`${BACKEND_URL}/clean-text`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, model, temperature, max_tokens, prompt })
+        });
+
+        if (!response.ok) {
+          const err = await response.json();
+          throw new Error(err.detail || `HTTP error! status: ${response.status}`);
+        }
+
+        const data = await response.json();
+        cleanedText.value = data.cleaned_text;
+        showStatus('Text cleaned successfully!', 'success');
+        
+      } catch (error) {
+        console.error('Error:', error);
+        showStatus('Failed to clean text: ' + error.message, 'danger');
+      } finally {
+        // Reset button state
+        sendBtn.innerHTML = originalText;
+        sendBtn.disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>
